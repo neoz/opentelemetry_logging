@@ -86,13 +86,64 @@ func initLoggerProvider(ctx context.Context, res *resource.Resource) (*sdklog.Lo
 	return lp, nil
 }
 
-// initSlogWithOtel initializes slog with OpenTelemetry bridge
+// multiHandler implements slog.Handler to send logs to multiple handlers
+type multiHandler struct {
+	handlers []slog.Handler
+}
+
+func (m *multiHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	// Enable if any handler is enabled
+	for _, h := range m.handlers {
+		if h.Enabled(ctx, level) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *multiHandler) Handle(ctx context.Context, record slog.Record) error {
+	// Send to all handlers
+	for _, h := range m.handlers {
+		if err := h.Handle(ctx, record); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *multiHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	newHandlers := make([]slog.Handler, len(m.handlers))
+	for i, h := range m.handlers {
+		newHandlers[i] = h.WithAttrs(attrs)
+	}
+	return &multiHandler{handlers: newHandlers}
+}
+
+func (m *multiHandler) WithGroup(name string) slog.Handler {
+	newHandlers := make([]slog.Handler, len(m.handlers))
+	for i, h := range m.handlers {
+		newHandlers[i] = h.WithGroup(name)
+	}
+	return &multiHandler{handlers: newHandlers}
+}
+
+// initSlogWithOtel initializes slog with OpenTelemetry bridge and stdout
 func initSlogWithOtel(lp *sdklog.LoggerProvider) *slog.Logger {
-	// Create OpenTelemetry slog handler
+	// Create OpenTelemetry slog handler for sending to collector
 	otelHandler := otelslog.NewHandler("otel-logging-poc", otelslog.WithLoggerProvider(lp))
 
-	// Create slog logger with OTel handler
-	logger := slog.New(otelHandler)
+	// Create stdout handler with logfmt style (text format)
+	stdoutHandler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	})
+
+	// Combine both handlers
+	multiH := &multiHandler{
+		handlers: []slog.Handler{otelHandler, stdoutHandler},
+	}
+
+	// Create slog logger with multi handler
+	logger := slog.New(multiH)
 
 	// Set as default logger
 	slog.SetDefault(logger)
