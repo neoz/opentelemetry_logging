@@ -4,155 +4,29 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"time"
 
-	"go.opentelemetry.io/contrib/bridges/otelslog"
+	"otel-logging-poc/pkg/otelfx"
+
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
-	"go.opentelemetry.io/otel/propagation"
-	sdklog "go.opentelemetry.io/otel/sdk/log"
-	"go.opentelemetry.io/otel/sdk/resource"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.4.0"
 	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/fx"
 )
 
-var globalLogger *slog.Logger
-
-// createResource creates a shared resource for all telemetry signals
-func createResource(ctx context.Context) (*resource.Resource, error) {
-	return resource.New(ctx,
-		resource.WithAttributes(
-			semconv.ServiceNameKey.String("otel-logging-poc"),
-			semconv.ServiceVersionKey.String("v1.0.0"),
-			attribute.String("environment", "development"),
-		),
-	)
+// App holds the application dependencies
+type App struct {
+	logger *slog.Logger
 }
 
-// initTracerProvider initializes the OpenTelemetry tracer provider with OTLP gRPC exporter
-func initTracerProvider(ctx context.Context, res *resource.Resource) (*sdktrace.TracerProvider, error) {
-	// Create OTLP gRPC exporter to localhost:4317
-	exporter, err := otlptracegrpc.New(ctx,
-		otlptracegrpc.WithEndpoint("localhost:4317"),
-		otlptracegrpc.WithInsecure(), // For local testing
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create tracer provider with batch span processor
-	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(res),
-		sdktrace.WithSampler(sdktrace.AlwaysSample()),
-	)
-
-	// Set global tracer provider
-	otel.SetTracerProvider(tp)
-
-	// Set global text map propagator for distributed tracing
-	otel.SetTextMapPropagator(
-		propagation.NewCompositeTextMapPropagator(
-			propagation.TraceContext{},
-			propagation.Baggage{},
-		),
-	)
-
-	return tp, nil
-}
-
-// initLoggerProvider initializes the OpenTelemetry logger provider with OTLP gRPC exporter
-func initLoggerProvider(ctx context.Context, res *resource.Resource) (*sdklog.LoggerProvider, error) {
-	// Create OTLP gRPC log exporter to localhost:4317
-	exporter, err := otlploggrpc.New(ctx,
-		otlploggrpc.WithEndpoint("localhost:4317"),
-		otlploggrpc.WithInsecure(), // For local testing
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create logger provider with batch processor
-	lp := sdklog.NewLoggerProvider(
-		sdklog.WithProcessor(sdklog.NewBatchProcessor(exporter)),
-		sdklog.WithResource(res),
-	)
-
-	return lp, nil
-}
-
-// multiHandler implements slog.Handler to send logs to multiple handlers
-type multiHandler struct {
-	handlers []slog.Handler
-}
-
-func (m *multiHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	// Enable if any handler is enabled
-	for _, h := range m.handlers {
-		if h.Enabled(ctx, level) {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *multiHandler) Handle(ctx context.Context, record slog.Record) error {
-	// Send to all handlers
-	for _, h := range m.handlers {
-		if err := h.Handle(ctx, record); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (m *multiHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	newHandlers := make([]slog.Handler, len(m.handlers))
-	for i, h := range m.handlers {
-		newHandlers[i] = h.WithAttrs(attrs)
-	}
-	return &multiHandler{handlers: newHandlers}
-}
-
-func (m *multiHandler) WithGroup(name string) slog.Handler {
-	newHandlers := make([]slog.Handler, len(m.handlers))
-	for i, h := range m.handlers {
-		newHandlers[i] = h.WithGroup(name)
-	}
-	return &multiHandler{handlers: newHandlers}
-}
-
-// initSlogWithOtel initializes slog with OpenTelemetry bridge and stdout
-func initSlogWithOtel(lp *sdklog.LoggerProvider) *slog.Logger {
-	// Create OpenTelemetry slog handler for sending to collector
-	otelHandler := otelslog.NewHandler("otel-logging-poc", otelslog.WithLoggerProvider(lp))
-
-	// Create stdout handler with logfmt style (text format)
-	stdoutHandler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelDebug,
-	})
-
-	// Combine both handlers
-	multiH := &multiHandler{
-		handlers: []slog.Handler{otelHandler, stdoutHandler},
-	}
-
-	// Create slog logger with multi handler
-	logger := slog.New(multiH)
-
-	// Set as default logger
-	slog.SetDefault(logger)
-
-	return logger
+// NewApp creates a new application instance
+func NewApp(logger *slog.Logger) *App {
+	return &App{logger: logger}
 }
 
 // processOrder simulates order processing with tracing and logging
-func processOrder(ctx context.Context, orderID string, items int) error {
+func (app *App) processOrder(ctx context.Context, orderID string, items int) error {
 	tracer := otel.Tracer("otel-logging-poc")
 
 	// Start parent span
@@ -165,7 +39,7 @@ func processOrder(ctx context.Context, orderID string, items int) error {
 	)
 	defer span.End()
 
-	// Log with context - the otelslog bridge automatically adds trace_id and span_id
+	// Log with context - automatically includes trace_id and span_id
 	slog.InfoContext(ctx, "Starting order processing",
 		slog.String("order_id", orderID),
 		slog.Int("items", items),
@@ -177,7 +51,7 @@ func processOrder(ctx context.Context, orderID string, items int) error {
 	)
 
 	// Simulate validation
-	if err := validateOrder(ctx, orderID, items); err != nil {
+	if err := app.validateOrder(ctx, orderID, items); err != nil {
 		slog.ErrorContext(ctx, "Order validation failed",
 			slog.String("order_id", orderID),
 			slog.String("error", err.Error()),
@@ -190,7 +64,7 @@ func processOrder(ctx context.Context, orderID string, items int) error {
 	slog.DebugContext(ctx, "Order validated successfully", slog.String("order_id", orderID))
 
 	// Simulate inventory check
-	if err := checkInventory(ctx, orderID, items); err != nil {
+	if err := app.checkInventory(ctx, orderID, items); err != nil {
 		slog.WarnContext(ctx, "Inventory check failed",
 			slog.String("order_id", orderID),
 			slog.String("error", err.Error()),
@@ -201,7 +75,7 @@ func processOrder(ctx context.Context, orderID string, items int) error {
 	}
 
 	// Simulate payment processing
-	if err := processPayment(ctx, orderID); err != nil {
+	if err := app.processPayment(ctx, orderID); err != nil {
 		slog.ErrorContext(ctx, "Payment processing failed",
 			slog.String("order_id", orderID),
 			slog.String("error", err.Error()),
@@ -224,7 +98,7 @@ func processOrder(ctx context.Context, orderID string, items int) error {
 }
 
 // validateOrder validates the order (child span)
-func validateOrder(ctx context.Context, orderID string, items int) error {
+func (app *App) validateOrder(ctx context.Context, orderID string, items int) error {
 	tracer := otel.Tracer("otel-logging-poc")
 	ctx, span := tracer.Start(ctx, "validateOrder")
 	defer span.End()
@@ -247,7 +121,7 @@ func validateOrder(ctx context.Context, orderID string, items int) error {
 }
 
 // checkInventory checks inventory availability (child span)
-func checkInventory(ctx context.Context, orderID string, items int) error {
+func (app *App) checkInventory(ctx context.Context, orderID string, items int) error {
 	tracer := otel.Tracer("otel-logging-poc")
 	ctx, span := tracer.Start(ctx, "checkInventory",
 		trace.WithAttributes(
@@ -281,7 +155,7 @@ func checkInventory(ctx context.Context, orderID string, items int) error {
 }
 
 // processPayment processes payment (child span)
-func processPayment(ctx context.Context, orderID string) error {
+func (app *App) processPayment(ctx context.Context, orderID string) error {
 	tracer := otel.Tracer("otel-logging-poc")
 	ctx, span := tracer.Start(ctx, "processPayment",
 		trace.WithAttributes(
@@ -307,72 +181,73 @@ func processPayment(ctx context.Context, orderID string) error {
 	return nil
 }
 
+// Run starts the application and processes orders
+func (app *App) Run(lc fx.Lifecycle) {
+	lc.Append(fx.Hook{
+		OnStart: func(ctx context.Context) error {
+			slog.Info("OpenTelemetry initialized",
+				slog.String("trace_exporter", "otlp-grpc"),
+				slog.String("log_exporter", "otlp-grpc"),
+				slog.String("endpoint", "localhost:4317"),
+			)
+
+			// Start order processing in background
+			go func() {
+				ctx := context.Background()
+
+				// Process multiple orders to demonstrate tracing and logging
+				orders := []struct {
+					id    string
+					items int
+				}{
+					{"order-001", 5},
+					{"order-002", 10},
+					{"order-003", 2},
+				}
+
+				for _, order := range orders {
+					if err := app.processOrder(ctx, order.id, order.items); err != nil {
+						slog.ErrorContext(ctx, "Failed to process order",
+							slog.String("order_id", order.id),
+							slog.String("error", err.Error()),
+						)
+					}
+					// Small delay between orders
+					time.Sleep(500 * time.Millisecond)
+				}
+
+				slog.Info("All orders processed")
+			}()
+
+			return nil
+		},
+		OnStop: func(ctx context.Context) error {
+			slog.Info("Application shutting down")
+			// Give time for final spans and logs to be exported
+			time.Sleep(2 * time.Second)
+			return nil
+		},
+	})
+}
+
 func main() {
-	ctx := context.Background()
+	app := fx.New(
+		// Provide OpenTelemetry configuration
+		fx.Supply(otelfx.NewConfig(
+			"otel-logging-poc",
+			"v1.0.0",
+			"localhost:4317",
+		)),
 
-	// Create shared resource
-	res, err := createResource(ctx)
-	if err != nil {
-		slog.Error("Failed to create resource", slog.String("error", err.Error()))
-		os.Exit(1)
-	}
+		// Include OpenTelemetry module
+		otelfx.Module,
 
-	// Initialize tracer provider
-	tp, err := initTracerProvider(ctx, res)
-	if err != nil {
-		slog.Error("Failed to initialize tracer provider", slog.String("error", err.Error()))
-		os.Exit(1)
-	}
-	defer func() {
-		if err := tp.Shutdown(ctx); err != nil {
-			slog.Error("Error shutting down tracer provider", slog.String("error", err.Error()))
-		}
-	}()
+		// Provide application
+		fx.Provide(NewApp),
 
-	// Initialize logger provider
-	lp, err := initLoggerProvider(ctx, res)
-	if err != nil {
-		slog.Error("Failed to initialize logger provider", slog.String("error", err.Error()))
-		os.Exit(1)
-	}
-	defer func() {
-		if err := lp.Shutdown(ctx); err != nil {
-			slog.Error("Error shutting down logger provider", slog.String("error", err.Error()))
-		}
-	}()
-
-	// Initialize slog with OpenTelemetry bridge
-	globalLogger = initSlogWithOtel(lp)
-
-	slog.Info("OpenTelemetry initialized",
-		slog.String("trace_exporter", "otlp-grpc"),
-		slog.String("log_exporter", "otlp-grpc"),
-		slog.String("endpoint", "localhost:4317"),
+		// Register application lifecycle
+		fx.Invoke((*App).Run),
 	)
 
-	// Process multiple orders to demonstrate tracing and logging
-	orders := []struct {
-		id    string
-		items int
-	}{
-		{"order-001", 5},
-		{"order-002", 10},
-		{"order-003", 2},
-	}
-
-	for _, order := range orders {
-		if err := processOrder(ctx, order.id, order.items); err != nil {
-			slog.ErrorContext(ctx, "Failed to process order",
-				slog.String("order_id", order.id),
-				slog.String("error", err.Error()),
-			)
-		}
-		// Small delay between orders
-		time.Sleep(500 * time.Millisecond)
-	}
-
-	slog.Info("All orders processed. Shutting down...")
-
-	// Give time for final spans and logs to be exported
-	time.Sleep(2 * time.Second)
+	app.Run()
 }
