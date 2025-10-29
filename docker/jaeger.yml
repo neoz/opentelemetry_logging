@@ -1,0 +1,10 @@
+services:
+  jaeger:
+    image: cr.jaegertracing.io/jaegertracing/jaeger:latest
+    ports:
+      - "16686:16686"   # Jaeger UI
+      - "4317:4317"   # OTLP gRPC receiver
+      - "4318:4318"   # OTLP HTTP receiver
+      - "5778:5778"   # Jaeger agent HTTP port
+      - "9411:9411"   # Zipkin receiver
+
