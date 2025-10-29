@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"otel-logging-poc/pkg/otelfx"
 
 	"go.uber.org/fx"
@@ -25,5 +26,7 @@ func main() {
 		fx.Invoke((*App).Run),
 	)
 
-	app.Run()
+	_ = app.Start(context.Background())
+	app.Wait()
+	_ = app.Stop(context.Background())
 }

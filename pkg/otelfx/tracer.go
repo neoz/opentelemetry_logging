@@ -73,4 +73,6 @@ func NewTracerProvider(p NewTracerProviderParams) (*sdktrace.TracerProvider, err
 // TracerModule provides the OpenTelemetry tracer provider module
 var TracerModule = fx.Module("otel.tracer",
 	fx.Provide(NewTracerProvider),
+	// Invoke to ensure tracer provider is initialized even if not explicitly consumed
+	fx.Invoke(func(*sdktrace.TracerProvider) {}),
 )
